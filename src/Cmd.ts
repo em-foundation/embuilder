@@ -64,7 +64,7 @@ interface BindingItem extends Vsc.QuickPickItem {
 
 function pickBinding(kind: 'Board' | 'Setup', ids: string[], current: string, groupByDistro: boolean) {
     const isBoard = kind === 'Board'
-    const icon = isBoard ? '$(circuit-board)' : '$(gear)'
+    const packageIcon = Vsc.Uri.joinPath(Vsc.Uri.file(__dirname), '..', 'icons', 'package.svg')
     const mark = '$(check) current'
     const nameOf = (id: string) => id.split('://')[1] ?? id
     const groups = new Map<string, string[]>()
@@ -83,36 +83,41 @@ function pickBinding(kind: 'Board' | 'Setup', ids: string[], current: string, gr
 
     const chevron: Vsc.QuickInputButton = {
         iconPath: new Vsc.ThemeIcon('chevron-right'),
-        tooltip: isBoard ? 'Choose another board' : 'Choose another setup',
+        tooltip: 'Choose another setup',
     }
     const qp = Vsc.window.createQuickPick<BindingItem>()
     qp.matchOnDescription = true
     const choice = (id: string, defaultId?: string): BindingItem => ({
         id,
-        label: `${icon}  ${nameOf(id)}`,
+        label: isBoard && id.includes('://')
+            ? id.split('://')[0]
+            : `${isBoard ? '$(circuit-board)' : '$(gear)'}  ${nameOf(id)}`,
+        iconPath: isBoard && id.includes('://') ? packageIcon : undefined,
         description: [
+            isBoard && id.includes('://') ? `$(chevron-right) $(circuit-board)  ${nameOf(id)}` : '',
             id === current ? mark : '',
             id === defaultId && nameOf(id) !== 'default' ? 'default' : '',
         ].filter(Boolean).join('  '),
     })
     const defaultFor = (group: string[]) =>
-        isBoard || group.length === 1 ? group[0] : group.find(id => nameOf(id) === 'default')
+        group.length === 1 ? group[0] : group.find(id => nameOf(id) === 'default')
     const top = groupByDistro
         ? [...groups.keys()].sort().map((distro): BindingItem => {
             const group = groups.get(distro)!
             const id = group.includes(current) ? current : defaultFor(group)
             return {
                 id, distro,
-                label: `${icon}  ${distro}`,
+                label: distro,
+                iconPath: packageIcon,
                 description: [
-                    id ? nameOf(id) : '',
-                    group.length > 1 ? `${group.length} ${isBoard ? 'boards' : 'setups'}` : '',
+                    id ? `$(chevron-right) $(gear)  ${nameOf(id)}` : '',
+                    group.length > 1 ? `${group.length} setups` : '',
                     id && id === current ? mark : '',
                 ].filter(Boolean).join('  '),
                 buttons: group.length > 1 ? [chevron] : [],
             }
         })
-        : [...groups.values()].flat().map(id => choice(id))
+        : [...groups.keys()].sort().flatMap(distro => groups.get(distro)!.map(id => choice(id)))
     if (isBoard) top.push(choice('<bare-metal>'), choice('<empty>'))
 
     function showItems(items: BindingItem[]) {
@@ -157,7 +162,7 @@ function pickBinding(kind: 'Board' | 'Setup', ids: string[], current: string, gr
 }
 
 export async function bindBoard() {
-    const name = await pickBinding('Board', StatusItems.boardNames(), StatusItems.boardC.get() || '<empty>', true)
+    const name = await pickBinding('Board', StatusItems.boardNames(), StatusItems.boardC.get() || '<empty>', false)
     if (name !== undefined) await StatusItems.boardC.set(name)
 }
 
