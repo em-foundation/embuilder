@@ -57,38 +57,114 @@ export function $clone() { return { $T, ...em$template } }
 `   ],
 ])
 
-export async function bindBoard() {
-    const curName = StatusItems.boardC.get()
-    const items = StatusItems.boardC.pickList()
-    const qp = Vsc.window.createQuickPick()
-    qp.items = items.map(label => ({ label }))
-    const current = qp.items.find(item =>
-        StatusItems.boardC.trim(item.label) == curName
-    )
-    if (current) qp.activeItems = [current]
-    const newName = await new Promise<string | undefined>(resolve => {
+interface BindingItem extends Vsc.QuickPickItem {
+    id?: string
+    distro?: string
+}
+
+function pickBinding(kind: 'Board' | 'Setup', ids: string[], current: string, groupByDistro: boolean) {
+    const isBoard = kind === 'Board'
+    const icon = isBoard ? '$(circuit-board)' : '$(gear)'
+    const mark = '$(check) current'
+    const nameOf = (id: string) => id.split('://')[1] ?? id
+    const groups = new Map<string, string[]>()
+    for (const id of ids) {
+        const distro = id.split('://')[0]
+        const group = groups.get(distro) ?? []
+        group.push(id)
+        groups.set(distro, group)
+    }
+    if (!isBoard) {
+        for (const group of groups.values()) {
+            group.sort((a, b) => Number(nameOf(b) === 'default') - Number(nameOf(a) === 'default') ||
+                nameOf(a).localeCompare(nameOf(b)))
+        }
+    }
+
+    const chevron: Vsc.QuickInputButton = {
+        iconPath: new Vsc.ThemeIcon('chevron-right'),
+        tooltip: isBoard ? 'Choose another board' : 'Choose another setup',
+    }
+    const qp = Vsc.window.createQuickPick<BindingItem>()
+    qp.matchOnDescription = true
+    const choice = (id: string, defaultId?: string): BindingItem => ({
+        id,
+        label: `${icon}  ${nameOf(id)}`,
+        description: [
+            id === current ? mark : '',
+            id === defaultId && nameOf(id) !== 'default' ? 'default' : '',
+        ].filter(Boolean).join('  '),
+    })
+    const defaultFor = (group: string[]) =>
+        isBoard || group.length === 1 ? group[0] : group.find(id => nameOf(id) === 'default')
+    const top = groupByDistro
+        ? [...groups.keys()].sort().map((distro): BindingItem => {
+            const group = groups.get(distro)!
+            const id = group.includes(current) ? current : defaultFor(group)
+            return {
+                id, distro,
+                label: `${icon}  ${distro}`,
+                description: [
+                    id ? nameOf(id) : '',
+                    group.length > 1 ? `${group.length} ${isBoard ? 'boards' : 'setups'}` : '',
+                    id && id === current ? mark : '',
+                ].filter(Boolean).join('  '),
+                buttons: group.length > 1 ? [chevron] : [],
+            }
+        })
+        : [...groups.values()].flat().map(id => choice(id))
+    if (isBoard) top.push(choice('<bare-metal>'), choice('<empty>'))
+
+    function showItems(items: BindingItem[]) {
+        qp.value = ''
+        qp.items = items
+        const active = items.find(item => item.id === current)
+        qp.activeItems = active ? [active] : items.slice(0, 1)
+    }
+    function showTop() {
+        qp.title = groupByDistro ? `Select ${kind} Distro` : `Select ${kind}`
+        qp.buttons = []
+        showItems(top)
+    }
+    function showGroup(distro: string) {
+        const group = groups.get(distro)!
+        qp.title = `Select ${kind} — ${distro}`
+        qp.buttons = [Vsc.QuickInputButtons.Back]
+        showItems(group.map(id => choice(id, defaultFor(group))))
+    }
+
+    return new Promise<string | undefined>(resolve => {
+        qp.onDidTriggerItemButton(({ item }) => {
+            if (item.distro) showGroup(item.distro)
+        })
+        qp.onDidTriggerButton(showTop)
         qp.onDidAccept(() => {
-            resolve(qp.selectedItems[0]?.label)
-            qp.hide()
+            const item = qp.selectedItems[0]
+            if (item?.id) {
+                resolve(item.id)
+                qp.hide()
+            } else if (item?.distro) {
+                showGroup(item.distro)
+            }
         })
         qp.onDidHide(() => {
             resolve(undefined)
             qp.dispose()
         })
+        showTop()
         qp.show()
     })
-    if (!newName) return
-    const name = StatusItems.boardC.trim(newName)
-    await StatusItems.boardC.set(name)
+}
+
+export async function bindBoard() {
+    const name = await pickBinding('Board', StatusItems.boardNames(), StatusItems.boardC.get() || '<empty>', true)
+    if (name !== undefined) await StatusItems.boardC.set(name)
 }
 
 export async function bindSetup(uri?: Vsc.Uri) {
-    const curName = StatusItems.setupC.get()
-    const newName = await Vsc.window.showQuickPick(StatusItems.setupC.pickList())
-    const name = newName ? StatusItems.setupC.trim(newName) : curName
-    // await Utils.boardC.set('')
-    await StatusItems.setupC.set(name)
-    // Utils.updateConfig()
+    const name = await pickBinding('Setup', StatusItems.setupNames(), StatusItems.setupC.get(),
+        StatusItems.boardC.get() === '<bare-metal>')
+    if (name !== undefined) await StatusItems.setupC.set(name)
 }
 
 export async function build(uri?: Vsc.Uri, cid?: string) {

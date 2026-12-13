@@ -11,16 +11,13 @@ export const VCD_COLOR = '#f0b000'
 abstract class StatusItem {
     private static UNK = '<empty>'
     private static COMMENT = '## **** DO NOT EDIT THIS LINE ****'
-    protected static CURRENT = '  $(check) current'
     private readonly key: string
-    private readonly pre: string
     private readonly prop: string
     private readonly status: Vsc.StatusBarItem
     private readonly title: string
-    constructor(key: string, prop: string, cmd: string, tip: string, title: string, pre: string, priority: number) {
+    constructor(key: string, prop: string, cmd: string, tip: string, title: string, priority: number) {
         this.status = Vsc.window.createStatusBarItem(Vsc.StatusBarAlignment.Left, priority)
         this.key = key
-        this.pre = pre
         this.prop = prop
         this.status.command = cmd
         this.status.tooltip = tip
@@ -41,8 +38,8 @@ abstract class StatusItem {
         ctx.subscriptions.push(this.status)
         this.display(this.get())
     }
-    abstract pickList(): string[]
     async set(name: string, showBoard: boolean = true) {
+        const previous = this.get()
         const oldDistro = (this.prop == Utils.PROP_BOARD) ? Utils.getDistro() : null
         name = (name == '<empty>') ? '' : name
         this.display(name)
@@ -61,7 +58,7 @@ abstract class StatusItem {
         }
         Fs.writeFileSync(ipath, Buffer.from(lines.join('\n'), 'utf-8'))
         Utils.refreshProps()
-        await this.setAux(name, showBoard)
+        await this.setAux(name, showBoard, previous)
         if (this.prop == Utils.PROP_BOARD) {
             const newDistro = Utils.getDistro()
             if (oldDistro?.package != newDistro?.package ||
@@ -70,35 +67,22 @@ abstract class StatusItem {
             }
         }
     }
-    protected async setAux(name: string, showBoard: boolean) { }
-    trim(name: string): string {
-        return name
-            .substring(this.pre.length)
-            .replace(StatusItem.CURRENT, '')
-            .trim()
-    }
+    protected async setAux(name: string, showBoard: boolean, previous: string) { }
 }
 
 export const boardC = new class Board extends StatusItem {
-    private static PRE = '$(circuit-board)  '
     constructor() {
-        super('board', Utils.PROP_BOARD, 'em.bindBoard', 'Board – click to edit', '$(circuit-board) Board', Board.PRE, 20)
-    }
-    pickList(): string[] {
-        const current = this.get() || '<empty>'
-        return mkBoardNames().map(sn =>
-            `${Board.PRE}${sn}${sn == current ? StatusItem.CURRENT : ''}`
-        )
+        super('board', Utils.PROP_BOARD, 'em.bindBoard', 'Board – click to edit', '$(circuit-board) Board', 20)
     }
 
-    async setAux(name: string, showBoard: boolean) {
+    async setAux(name: string, showBoard: boolean, previous: string) {
         if (!name || name == '<empty>') {
             await setupC.set('')
             return
         }
         if (name == '<bare-metal>') return
         const [pn, bn] = mkNames(name)
-        await setupC.set(`${pn}://default`)
+        if (pn !== mkNames(previous || '')[0]) await setupC.set(`${pn}://default`)
         if (!showBoard) return
         const bp = Path.join(Utils.workPath(), pn, `Board-${bn}.png`)
         if (!Fs.existsSync(bp)) return
@@ -111,12 +95,8 @@ export const boardC = new class Board extends StatusItem {
 }
 
 export const setupC = new class Setup extends StatusItem {
-    private static PRE = '$(gear)  '
     constructor() {
-        super('setup', Utils.PROP_EXTENDS, 'em.bindSetup', 'Setup – click to edit', '$(gear) Setup', Setup.PRE, 10)
-    }
-    pickList(): string[] {
-        return mkSetupNames().map(sn => `${Setup.PRE}${sn}`)
+        super('setup', Utils.PROP_EXTENDS, 'em.bindSetup', 'Setup – click to edit', '$(gear) Setup', 10)
     }
 }
 
@@ -178,7 +158,7 @@ export function init(ctx: Vsc.ExtensionContext) {
     vcdC.init(ctx)
 }
 
-function mkBoardNames(): string[] {
+export function boardNames(): string[] {
     let res = new Array<string>()
     const wpath = Utils.workPath()
     for (const pn of Fs.readdirSync(wpath)) {
@@ -187,22 +167,13 @@ function mkBoardNames(): string[] {
         for (const bn of Fs.readdirSync(ppath)) {
             const bpath = Path.join(ppath, bn, 'em-boards')
             if (!Fs.existsSync(bpath)) continue
-            const yobj = Yaml.load(String(Fs.readFileSync(bpath))) as Object
-            for (const k of Object.keys(yobj)) {
+            const yobj = Yaml.load(Fs.readFileSync(bpath, 'utf8')) as Record<string, unknown> | undefined
+            for (const k of Object.keys(yobj ?? {})) {
                 if (k.startsWith('$')) continue
                 res.push(`${mkNames(bn)[0]}://${k}`)
             }
         }
     }
-    res.sort((a, b) => {
-        const [distroA, boardA] = mkNames(a)
-        const [distroB, boardB] = mkNames(b)
-        if (distroA !== distroB) return distroA < distroB ? -1 : 1
-        if (boardA === boardB) return 0
-        return boardA < boardB ? -1 : 1
-    })
-    res.push('<bare-metal>')
-    res.push('<empty>')
     return res
 }
 
@@ -211,7 +182,7 @@ function mkNames(brd: string): [string, string] {
     return [segs[0].replace('.distro', ''), segs[1]]
 }
 
-function mkSetupNames(): string[] {
+export function setupNames(): string[] {
     let res = new Array<string>()
     const brd = boardC.get()
     if (!brd) return []
